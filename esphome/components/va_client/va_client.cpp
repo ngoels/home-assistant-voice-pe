@@ -232,15 +232,15 @@ void VaClient::loop() {
     this->speaker_stop_wait_started_ms_ = millis();
   }
   if (this->waiting_for_speaker_stop_) {
-    // Use has_unplayed_audio() (ESPHome 2026.12+), not is_stopped(): our
-    // mixer sources are `timeout: never` and stay RUNNING, so is_stopped()
-    // would never fire. has_unplayed_audio() walks the whole chain — the
-    // resampler ring, the mixer source ring AND the frames already handed to
-    // i2s that have not been played yet — so it turns false when the reply has
-    // really gone silent. (has_buffered_data() missed the i2s ring and fired
-    // ~500 ms early.) kSpeakerStopTimeoutMs stays as the safety fallback.
+    // Use is_played_out() (ESPHome 2026.12+): true once the speaker is idle
+    // AND has no unplayed audio left anywhere in the chain — the resampler
+    // ring, the mixer source ring AND the frames already handed to i2s that
+    // have not been played yet. (has_buffered_data() missed the i2s ring and
+    // fired ~500 ms early.) is_stopped() covers a speaker that was stopped
+    // outright. kSpeakerStopTimeoutMs stays as the safety fallback.
     const bool speaker_drained =
-        (this->speaker_ != nullptr) && !this->speaker_->has_unplayed_audio();
+        (this->speaker_ != nullptr) &&
+        (this->speaker_->is_played_out() || this->speaker_->is_stopped());
     const bool timed_out =
         (millis() - this->speaker_stop_wait_started_ms_) >= kSpeakerStopTimeoutMs;
     if (speaker_drained || timed_out) {
@@ -1061,7 +1061,7 @@ void VaClient::open_followup_window_(uint32_t duration_ms) {
     return;
   }
   // Follow-up dialog window. We do NOT open the mic immediately: the drain
-  // signal that got us here (has_unplayed_audio()) means the last sample has
+  // signal that got us here (is_played_out()) means the last sample has
   // left i2s, but the DAC tail and the room echo still decay for a moment.
   // Opening the mic now would let that leak back in (XMOS AEC ~10x) and
   // false-trigger the server VAD. So wait followup_open_delay_ms_ (from the
