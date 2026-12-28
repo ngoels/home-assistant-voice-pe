@@ -232,21 +232,15 @@ void VaClient::loop() {
     this->speaker_stop_wait_started_ms_ = millis();
   }
   if (this->waiting_for_speaker_stop_) {
-    // Use has_buffered_data() instead of is_stopped(): the resampler only
-    // transitions to STATE_STOPPED once its downstream (mixer source)
-    // reports stopped, but our mixer sources are configured `timeout:
-    // never` and stay RUNNING forever, so is_stopped() would never fire
-    // and we'd always hit the fallback. has_buffered_data() walks the
-    // chain (resampler ring + mixer source ring) and returns false as
-    // soon as both have drained — exactly what we want.
-    //
-    // Note: this does *not* cover the i2s 500ms ring + ~100ms DAC tail
-    // downstream of the mixer. We fire ~500ms before true silence. For
-    // the LED that's imperceptible; for the request_follow_up chime,
-    // yaml's wait_until !is_announcing + i2s tail delay already absorbs
-    // any small overlap with the fading TTS tail.
+    // Use has_unplayed_audio() (ESPHome 2026.12+), not is_stopped(): our
+    // mixer sources are `timeout: never` and stay RUNNING, so is_stopped()
+    // would never fire. has_unplayed_audio() walks the whole chain — the
+    // resampler ring, the mixer source ring AND the frames already handed to
+    // i2s that have not been played yet — so it turns false when the reply has
+    // really gone silent. (has_buffered_data() missed the i2s ring and fired
+    // ~500 ms early.) kSpeakerStopTimeoutMs stays as the safety fallback.
     const bool speaker_drained =
-        (this->speaker_ != nullptr) && !this->speaker_->has_buffered_data();
+        (this->speaker_ != nullptr) && !this->speaker_->has_unplayed_audio();
     const bool timed_out =
         (millis() - this->speaker_stop_wait_started_ms_) >= kSpeakerStopTimeoutMs;
     if (speaker_drained || timed_out) {
@@ -1066,12 +1060,12 @@ void VaClient::open_followup_window_(uint32_t duration_ms) {
     this->streaming_ = false;
     return;
   }
-  // Follow-up dialog window. We do NOT open the mic immediately: has_buffered_
-  // data() (the drain signal that got us here) goes false ~500 ms before true
-  // silence — there's still the i2s ring + DAC tail playing out. Opening the
-  // mic now would let that tail leak back in (XMOS AEC ~10x) and false-trigger
-  // the server VAD. So wait followup_open_delay_ms_ (from the backend) for the
-  // tail to clear, THEN open the mic and show `listening` so the user can see
+  // Follow-up dialog window. We do NOT open the mic immediately: the drain
+  // signal that got us here (has_unplayed_audio()) means the last sample has
+  // left i2s, but the DAC tail and the room echo still decay for a moment.
+  // Opening the mic now would let that leak back in (XMOS AEC ~10x) and
+  // false-trigger the server VAD. So wait followup_open_delay_ms_ (from the
+  // backend) for it to clear, THEN open the mic and show `listening` so the user can see
   // the device is waiting for them to answer (without a wake word). The LED
   // stays idle (emitted just above) during this short gap. Any new turn / wake /
   // stop / interrupt cancels "va_followup_open" before it fires (see set_phase_,
